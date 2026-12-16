@@ -92,7 +92,9 @@ cp -R "${HERE}/chrome-extension" "${DUO}/chrome-extension"
 echo "    擴充功能：${DUO}/chrome-extension"
 
 step "5/6 建立 duovpn App 與開機自動啟動"
-pkill -f 'duovpn.app/Contents/MacOS/duovpn' 2>/dev/null && sleep 2 || true  # 更新時先結束舊版
+# 更新時先結束舊版。要加 -a：App 內的自動更新是由 App 啟動這支腳本，App 是它的祖先程序，
+# macOS 的 pkill 預設會跳過祖先程序，不加的話舊版不會被結束，新版也就不會開啟
+pkill -a -f 'duovpn.app/Contents/MacOS/duovpn' 2>/dev/null && sleep 2 || true
 "${DUO}/venv/bin/duovpn" app | head -1
 mkdir -p "$(dirname "${AGENT}")"
 cat > "${AGENT}" <<PLIST
