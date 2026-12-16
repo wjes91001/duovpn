@@ -27,6 +27,8 @@ class Connection:
     auto_routes: bool = True
     extra_args: List[str] = field(default_factory=list)
     keepalive: List[str] = field(default_factory=list)
+    otp: bool = True  # 登入是否需要第二道密碼（OTP）；只有固定密碼的 VPN 設為 false
+    direct: bool = False  # 繞過 Zscaler 等其他 VPN，直接從實體網卡連到 VPN 伺服器
 
 
 @dataclass
@@ -76,6 +78,14 @@ def parse(data) -> Config:
         auto_routes = c.get("auto_routes", True)
         if not isinstance(auto_routes, bool):
             raise ConfigError(f"{where}.auto_routes 必須是 true 或 false")
+        otp = c.get("otp", True)
+        if not isinstance(otp, bool):
+            raise ConfigError(f"{where}.otp 必須是 true 或 false")
+        direct = c.get("direct", False)
+        if not isinstance(direct, bool):
+            raise ConfigError(f"{where}.direct 必須是 true 或 false")
+        if direct and any(a.startswith(("--proxy", "-P")) for a in extra_args):
+            raise ConfigError(f"{where} 設定 direct 時，extra_args 不能再指定 --proxy")
         if not auto_routes and not domains and not networks:
             raise ConfigError(f"{where} 關閉 auto_routes 時，至少要設定 domains 或 networks")
         conns.append(Connection(
@@ -89,6 +99,8 @@ def parse(data) -> Config:
             auto_routes=auto_routes,
             extra_args=extra_args,
             keepalive=keepalive,
+            otp=otp,
+            direct=direct,
         ))
 
     cfg = Config(

@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
-from . import keepalive, pac, routes, runner
+from . import direct, keepalive, pac, routes, runner
 from .config import Config, Connection
 
 IDLE, AUTH, CONNECTING, CONNECTED, RECONNECTING, NEEDS_LOGIN, ERROR = (
@@ -83,6 +83,7 @@ class Manager:
         proxy[0] = runner.find_tool(proxy[0])
         self.proxy_command = " ".join(shlex.quote(p) for p in proxy)
         self.server = None
+        self.direct: Optional[direct.DirectProxy] = None
         self._stop = threading.Event()
         self._thread = None
 
@@ -94,6 +95,11 @@ class Manager:
         if busy:
             raise runner.RunError(f"port {', '.join(map(str, busy))} 已被占用（是不是已經有 duovpn 在執行？）")
         self.server = pac.serve_pac(self.cfg.pac_port, self.render_pac)
+        if any(l.conn.direct for l in self.links.values()):
+            self.direct = direct.DirectProxy()
+            for l in self.links.values():
+                if l.conn.direct:
+                    self.direct.allow(direct.server_host(l.conn.server))
         self._thread = threading.Thread(target=self._monitor, daemon=True)
         self._thread.start()
 
@@ -104,11 +110,17 @@ class Manager:
         if self.server:
             self.server.shutdown()
             self.server.server_close()
+        if self.direct:
+            self.direct.close()
+
+    def _proxy(self, link: Link) -> str:
+        return self.direct.url if link.conn.direct and self.direct else ""
 
     def render_pac(self) -> str:
         with self.lock:
             found = {n: l.routes for n, l in self.links.items() if l.routes}
-        return pac.build_pac(self.cfg, found)
+        # 只為已連線（通道已建立）的連線產生規則：UK 沒連時，同一台主機改走 UK2
+        return pac.build_pac(self.cfg, found, active=set(found))
 
     # ---- 操作 -------------------------------------------------------------
 
@@ -121,10 +133,12 @@ class Manager:
                 return True
             self._set(link, AUTH, "")
         try:
+            proxy = self._proxy(link)
             if interactive:
-                session = runner.authenticate(link.conn, self.openconnect)
+                session = runner.authenticate(link.conn, self.openconnect, proxy)
             else:
-                session = runner.authenticate_auto(link.conn, self.openconnect, password or "", otp or "")
+                session = runner.authenticate_auto(link.conn, self.openconnect, password or "", otp or "",
+                                                   proxy=proxy)
         except runner.RunError as e:
             with self.lock:
                 self._set(link, ERROR, str(e))
@@ -134,6 +148,8 @@ class Manager:
                 return False
             link.session = session
             link.failures = 0
+            if proxy:  # 登入後伺服器可能給另一個連線網址
+                self.direct.allow(direct.server_host(session.connect_url))
             self._launch(link, CONNECTING)
         return True
 
@@ -167,7 +183,8 @@ class Manager:
 
     def _launch(self, link: Link, status: str) -> None:
         routes.clear_state(link.conn.name)
-        link.proc = runner.start(link.conn, link.session, self.openconnect, self.proxy_command)
+        link.proc = runner.start(link.conn, link.session, self.openconnect, self.proxy_command,
+                                 self._proxy(link))
         link.started_at = time.time()
         self._set(link, status, link.message if status == RECONNECTING else "")
 
@@ -185,7 +202,8 @@ class Manager:
             self._set(link, RECONNECTING, f"{reason}，{delay} 秒後第 {link.failures} 次重連")
         else:
             link.session = None
-            self._set(link, NEEDS_LOGIN, f"{reason}，自動重連失敗，請重新登入（輸入 OTP）")
+            hint = "輸入 OTP" if link.conn.otp else "點「連線」"
+            self._set(link, NEEDS_LOGIN, f"{reason}，自動重連失敗，請重新登入（{hint}）")
 
     def tick(self) -> None:
         """檢查一次所有連線（監看執行緒每秒呼叫；測試可直接呼叫）。"""

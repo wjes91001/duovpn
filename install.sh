@@ -4,16 +4,17 @@
 #   bash ~/duovpn/install.sh [團隊設定檔路徑]
 #
 # 團隊設定檔（config.team.json）不放在 GitHub 上，由維護的人另外提供；
-# 第一次安裝時把路徑當參數傳進來，沒給就找專案資料夾裡的 config.team.json，再沒有就用 config.example.json。
+# 給了路徑就用它，沒給就找專案資料夾裡的 config.team.json，再沒有就用 config.example.json。
+# App 內的自動更新也是下載 GitHub 的 zip 後執行這支（那時沒有團隊設定檔，現有設定檔照舊保留）。
 #
 # 會依序：準備 Homebrew → 安裝 openconnect / ocproxy / Python → 安裝 duovpn
 # → 建立設定檔（已存在就保留）→ 建立 ~/Applications/duovpn.app → 設定開機自動啟動 → 開啟 duovpn。
-# 可以重複執行：更新時先 git -C ~/duovpn pull，再執行這支。
+# 可以重複執行：手動更新版本時也是執行這支。
 
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-TEAM_CONFIG="${1:-}"
+TEAM_CONFIG="${1:-${HERE}/config.team.json}"
 DUO="${HOME}/.duovpn"
 AGENT="${HOME}/Library/LaunchAgents/local.duovpn.menubar.plist"
 
@@ -22,18 +23,19 @@ die() { echo; echo "✘ $*" >&2; exit 1; }
 
 [ "$(uname)" = "Darwin" ] || die "duovpn 只支援 macOS"
 [ -f "${HERE}/pyproject.toml" ] && [ -d "${HERE}/duovpn" ] || die "請確認拿到的是完整的 duovpn 資料夾"
-if [ -n "${TEAM_CONFIG}" ] && [ ! -f "${TEAM_CONFIG}" ]; then
-    die "找不到團隊設定檔：${TEAM_CONFIG}"
+if [ -n "${1:-}" ] && [ ! -f "${1}" ]; then
+    die "找不到團隊設定檔：${1}"
 fi
 xcode-select -p >/dev/null 2>&1 || die "缺少 Command Line Tools，請先執行：xcode-select --install（完成後再執行本腳本）"
 
 step "1/6 準備 Homebrew"
 BREW=""
-for b in "$(command -v brew || true)" /opt/homebrew/bin/brew /usr/local/bin/brew "${HOME}/homebrew/bin/brew"; do
-    if [ -n "${b}" ] && [ -x "${b}" ]; then BREW="${b}"; break; fi
+# 只選「前綴你有寫入權限」的 Homebrew：別人擁有的 /opt/homebrew 不能用來安裝套件
+for b in "$(command -v brew || true)" "${HOME}/homebrew/bin/brew" /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    if [ -n "${b}" ] && [ -x "${b}" ] && [ -w "$(dirname "$(dirname "${b}")")" ]; then BREW="${b}"; break; fi
 done
 if [ -z "${BREW}" ]; then
-    echo "    找不到 Homebrew，安裝到 ~/homebrew（不需要管理員權限）"
+    echo "    找不到你可以使用的 Homebrew，安裝到 ~/homebrew（不需要管理員權限）"
     mkdir -p "${HOME}/homebrew"
     curl -fsSL https://github.com/Homebrew/brew/tarball/main | tar xz --strip-components 1 -C "${HOME}/homebrew"
     BREW="${HOME}/homebrew/bin/brew"
@@ -76,8 +78,13 @@ step "4/6 設定檔與 Chrome 擴充功能"
 mkdir -p "${DUO}"
 if [ -f "${DUO}/config.json" ]; then
     echo "    保留現有設定：${DUO}/config.json"
+    if [ -f "${TEAM_CONFIG}" ]; then
+        # 依 VPN 伺服器位址補上新版建議的參數（例如 otp、direct）；帳號、port 不會動，會先備份
+        "${DUO}/venv/bin/duovpn" -c "${DUO}/config.json" upgrade-config --template "${TEAM_CONFIG}" \
+            | sed 's/^/    /' || echo "    ⚠ 無法自動更新設定檔，請參考 INSTALL.md 手動加入新參數"
+    fi
 else
-    template="${TEAM_CONFIG:-${HERE}/config.team.json}"
+    template="${TEAM_CONFIG}"
     if [ ! -f "${template}" ]; then
         template="${HERE}/config.example.json"
         echo "    沒有團隊設定檔，改用範本 config.example.json（需要自己填入伺服器與網段）"
@@ -92,9 +99,21 @@ cp -R "${HERE}/chrome-extension" "${DUO}/chrome-extension"
 echo "    擴充功能：${DUO}/chrome-extension"
 
 step "5/6 建立 duovpn App 與開機自動啟動"
-# 更新時先結束舊版。要加 -a：App 內的自動更新是由 App 啟動這支腳本，App 是它的祖先程序，
+# 更新時先結束舊版。舊版 App 被結束時不會關掉它開的 VPN（openconnect 在獨立的 session），
+# 它們會繼續占著 SOCKS port，新版就無法啟動；所以也結束 duovpn 開的 openconnect（會先向伺服器登出）
+# pkill 要加 -a：App 內的自動更新是由 App 啟動這支腳本，App 是它的祖先程序，
 # macOS 的 pkill 預設會跳過祖先程序，不加的話舊版不會被結束，新版也就不會開啟
 pkill -a -f 'duovpn.app/Contents/MacOS/duovpn' 2>/dev/null && sleep 2 || true
+if pgrep -f 'openconnect.*--script-tun.*\.duovpn/state' >/dev/null; then
+    echo "    中斷舊版留下的 VPN 連線（裝好後請重新連線）"
+    pkill -TERM -f 'openconnect.*--script-tun.*\.duovpn/state' || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -f 'openconnect.*--script-tun.*\.duovpn/state' >/dev/null || break
+        sleep 1
+    done
+    pkill -KILL -f 'openconnect.*--script-tun.*\.duovpn/state' 2>/dev/null || true
+    pkill -KILL -f 'ocproxy -D' 2>/dev/null || true
+fi
 "${DUO}/venv/bin/duovpn" app | head -1
 mkdir -p "$(dirname "${AGENT}")"
 cat > "${AGENT}" <<PLIST

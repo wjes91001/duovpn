@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "duovpn 分流",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "讓 Chrome 依 duovpn 的 PAC 把公司網址分到對應的 VPN；duovpn 沒在執行時自動改回直接連線。",
   "permissions": ["proxy", "alarms", "storage"],
   "host_permissions": ["http://127.0.0.1:8079/*"],

@@ -64,12 +64,17 @@ def parse_auth_output(text: str) -> Session:
     )
 
 
-def authenticate(conn: Connection, openconnect: str) -> Session:
+def _proxy_args(proxy: str):
+    """direct 連線經由 duovpn 的轉發器（綁實體網卡）連到伺服器。"""
+    return [f"--proxy={proxy}"] if proxy else []
+
+
+def authenticate(conn: Connection, openconnect: str, proxy: str = "") -> Session:
     """在終端機互動登入（可輸入密碼與 MFA），一次一條，避免兩個提示互相干擾。"""
     cmd = [openconnect, f"--protocol={conn.protocol}", "--authenticate"]
     if conn.user:
         cmd.append(f"--user={conn.user}")
-    cmd += conn.extra_args
+    cmd += conn.extra_args + _proxy_args(proxy)
     cmd.append(conn.server)
     # stdout 只有 cookie 等變數；提示與錯誤走 stderr，直接顯示在終端機
     result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
@@ -88,12 +93,12 @@ def _prompt_kind(line: str) -> str:
 
 
 def authenticate_auto(conn: Connection, openconnect: str, password: str, otp: str,
-                      timeout: float = 60) -> Session:
+                      timeout: float = 60, proxy: str = "") -> Session:
     """不經終端機登入：在虛擬終端機裡執行 openconnect --authenticate，自動回答密碼與 OTP 提示。"""
     cmd = [openconnect, f"--protocol={conn.protocol}", "--authenticate"]
     if conn.user:
         cmd.append(f"--user={conn.user}")
-    cmd += conn.extra_args + [conn.server]
+    cmd += conn.extra_args + _proxy_args(proxy) + [conn.server]
 
     pid, fd = pty.fork()
     if pid == 0:  # 子程序
@@ -135,6 +140,9 @@ def authenticate_auto(conn: Connection, openconnect: str, password: str, otp: st
             if kind == "unknown":
                 error = f"出現無法自動回答的提示：{line.strip()}"
                 break
+            if kind == "otp" and not otp:
+                error = "伺服器要求 OTP，但設定檔這條連線是 \"otp\": false，請改成 true"
+                break
             if kind in answered:
                 error = "密碼錯誤，請重新設定鑰匙圈裡的密碼" if kind == "password" else "OTP 錯誤或已過期"
                 break
@@ -160,16 +168,17 @@ def authenticate_auto(conn: Connection, openconnect: str, password: str, otp: st
     return parse_auth_output(output.replace("\r", ""))
 
 
-def connect_command(conn: Connection, session: Session, openconnect: str, proxy_command: str):
-    proxy = routes.script_command(conn.name, f"{proxy_command} -D {conn.socks_port}")
+def connect_command(conn: Connection, session: Session, openconnect: str, proxy_command: str,
+                    proxy: str = ""):
+    script = routes.script_command(conn.name, f"{proxy_command} -D {conn.socks_port}")
     cmd = [
         openconnect,
         f"--protocol={conn.protocol}",
         "--cookie-on-stdin",
         "--script-tun",
-        f"--script={proxy}",
+        f"--script={script}",
     ]
-    cmd += conn.extra_args
+    cmd += conn.extra_args + _proxy_args(proxy)
     # 設定檔已指定 --servercert 時不再重複加入登入時取得的指紋
     if session.fingerprint and not any(a.startswith("--servercert") for a in conn.extra_args):
         cmd.append(f"--servercert={session.fingerprint}")
@@ -179,11 +188,12 @@ def connect_command(conn: Connection, session: Session, openconnect: str, proxy_
     return cmd
 
 
-def start(conn: Connection, session: Session, openconnect: str, proxy_command: str) -> subprocess.Popen:
+def start(conn: Connection, session: Session, openconnect: str, proxy_command: str,
+          proxy: str = "") -> subprocess.Popen:
     os.makedirs(LOG_DIR, exist_ok=True)
     log = open(os.path.join(LOG_DIR, f"{conn.name}.log"), "a", encoding="utf-8")
     proc = subprocess.Popen(
-        connect_command(conn, session, openconnect, proxy_command),
+        connect_command(conn, session, openconnect, proxy_command, proxy),
         stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, text=True,
         start_new_session=True,  # Ctrl-C 由 duovpn 統一處理，子程序不會被重複中斷
     )

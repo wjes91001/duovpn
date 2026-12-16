@@ -28,6 +28,17 @@ FAKE = textwrap.dedent(f"""\
     print("FINGERPRINT='pin-sha256:XYZ'")
     """)
 
+# 只有固定密碼的 VPN（例如 F5、Fortinet）：問完密碼就登入
+FAKE_NO_OTP = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import getpass, sys
+    if getpass.getpass("Password:") != "pw":
+        getpass.getpass("Password:")
+        sys.exit(1)
+    print("COOKIE='MRHSession=abc'")
+    print("CONNECT_URL='https://vpn.example.com/'")
+    """)
+
 
 class AutoLoginTest(unittest.TestCase):
     def setUp(self):
@@ -40,6 +51,21 @@ class AutoLoginTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def write_fake(self, script):
+        path = os.path.join(self.tmp.name, "openconnect-no-otp")
+        with open(path, "w") as f:
+            f.write(script)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+        return path
+
+    def test_password_only(self):
+        s = runner.authenticate_auto(self.conn, self.write_fake(FAKE_NO_OTP), "pw", "", timeout=20)
+        self.assertEqual(s.cookie, "MRHSession=abc")
+
+    def test_otp_asked_but_not_configured(self):
+        with self.assertRaisesRegex(runner.RunError, '"otp": false'):
+            runner.authenticate_auto(self.conn, self.fake, "pw", "", timeout=20)
 
     def test_answers_password_and_otp(self):
         s = runner.authenticate_auto(self.conn, self.fake, "pw", "123456", timeout=20)

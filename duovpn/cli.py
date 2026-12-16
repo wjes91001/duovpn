@@ -1,4 +1,4 @@
-"""指令列介面：duovpn up / password / app / browser / pac / check。"""
+"""指令列介面：duovpn up / password / app / browser / pac / check / upgrade-config。"""
 
 import argparse
 import getpass
@@ -104,11 +104,11 @@ def _print_routes(conn, found):
 
 
 def _login(mgr, conn):
-    """有鑰匙圈密碼就只問 OTP；沒有就交給 openconnect 在終端機互動登入。"""
+    """有鑰匙圈密碼就只問 OTP（"otp": false 的連線什麼都不問）；沒有就交給 openconnect 在終端機互動登入。"""
     print(f"\n==> 登入 {conn.name}（{conn.server}）")
     password = keychain.get_password(conn.name)
     if password:
-        otp = getpass.getpass(f"{conn.name} 的 OTP（第二道密碼）：")
+        otp = getpass.getpass(f"{conn.name} 的 OTP（第二道密碼）：") if conn.otp else ""
         return mgr.login(conn.name, password, otp)
     print(f"    （鑰匙圈沒有密碼；可用 duovpn password {conn.name} 儲存，之後只需輸入 OTP）")
     return mgr.login(conn.name, interactive=True)
@@ -179,6 +179,22 @@ def cmd_app(cfg, args):
     return 0
 
 
+def cmd_ssh_proxy(cfg, args):
+    from . import sshproxy
+    return sshproxy.run(cfg, args.host, args.port)
+
+
+def cmd_upgrade_config(args):
+    """更新版本時由 install.sh 呼叫：依範本把建議的參數補進既有設定檔。"""
+    from . import migrate
+    changes = migrate.upgrade_file(args.config, args.template)
+    if not changes:
+        print("設定檔不需要更新")
+    for line in changes:
+        print(f"✔ {line}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="duovpn", description="不需要 root 的雙 VPN 連線工具")
     parser.add_argument("--version", action="version", version=__version__)
@@ -197,9 +213,17 @@ def main(argv=None):
     pw.add_argument("--delete", action="store_true", help="刪除已儲存的密碼")
     pw.set_defaults(func=cmd_password)
     sub.add_parser("app", help="建立 ~/Applications/duovpn.app（選單列 App）").set_defaults(func=cmd_app)
+    sp = sub.add_parser("ssh-proxy", help="給 ssh ProxyCommand 用：自動經由已連線的 VPN 連到主機")
+    sp.add_argument("host")
+    sp.add_argument("port", type=int)
+    sp.set_defaults(func=cmd_ssh_proxy)
+    upg = sub.add_parser("upgrade-config", help="依團隊範本把建議的參數補進設定檔（不改帳號與 port）")
+    upg.add_argument("--template", required=True, help="團隊範本（config.team.json）")
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "upgrade-config":  # 設定檔可能是舊格式，不先載入
+            return cmd_upgrade_config(args)
         cfg = config.load(args.config)
         return args.func(cfg, args)
     except (config.ConfigError, runner.RunError, keychain.KeychainError) as e:

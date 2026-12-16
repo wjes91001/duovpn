@@ -1,9 +1,11 @@
 // duovpn 分流：每 30 秒向本機 duovpn 取得 PAC，內容有變就套用到 Chrome 的代理設定。
 // - 用 pacScript.data（PAC 內容）而不是 url：Chrome 會快取 PAC 網址，連線後新拿到的路由不會即時生效。
-// - duovpn 沒在執行（取不到 PAC）時清除設定，Chrome 回到系統預設（直接連線），一般網站不受影響。
+// - duovpn 沒在執行（連續 MAX_FAILURES 次取不到 PAC）時清除設定，Chrome 回到系統預設（直接連線），一般網站不受影響。
+//   只失敗一次不清除：清除後內部網域會改成直接連線，本機 DNS 查不到，畫面會變成「找不到伺服器 IP 位址」。
 // - 點工具列圖示可暫停 / 恢復。
 
 const PAC_URL = "http://127.0.0.1:8079/proxy.pac";
+const MAX_FAILURES = 3; // 每 30 秒一次，約 1 分半都取不到 PAC 才視為 duovpn 已停止
 let lastApplied = null; // 目前套用中的 PAC 內容；null 表示未套用
 
 async function isEnabled() {
@@ -36,11 +38,15 @@ async function refresh() {
   }
   const pac = await fetchPac();
   if (!pac) {
-    // 每次都清除：service worker 重啟後 lastApplied 會歸零，不能靠它判斷是否套用過
+    // 失敗次數存在 storage：service worker 重啟後 lastApplied 會歸零，不能靠記憶體裡的變數
+    const { failures = 0 } = await chrome.storage.local.get("failures");
+    await chrome.storage.local.set({ failures: failures + 1 });
+    if (failures + 1 < MAX_FAILURES) return; // 暫時取不到：保留目前的設定
     await chrome.proxy.settings.clear({ scope: "regular" });
     lastApplied = null;
     return setBadge("", null, "duovpn 分流：duovpn 未執行，目前直接連線（點一下暫停）");
   }
+  await chrome.storage.local.set({ failures: 0 });
   if (pac !== lastApplied) {
     await chrome.proxy.settings.set({
       value: { mode: "pac_script", pacScript: { data: pac, mandatory: false } },

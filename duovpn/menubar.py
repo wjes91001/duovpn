@@ -2,6 +2,7 @@
 
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -122,7 +123,8 @@ class DuoApp(rumps.App):
         if password:
             return password
         user = self.mgr.links[name].conn.user
-        password = self._ask(f"{name}（帳號 {user}）的 VPN 密碼\n會存進鑰匙圈，之後只需輸入 OTP",
+        later = "之後只需輸入 OTP" if self.mgr.links[name].conn.otp else "之後連線不用再輸入"
+        password = self._ask(f"{name}（帳號 {user}）的 VPN 密碼\n會存進鑰匙圈，{later}",
                              secure=True, ok="儲存")
         if password:
             try:
@@ -152,9 +154,11 @@ class DuoApp(rumps.App):
             password = self.ask_password(name)
             if not password:
                 return
-            otp = self._ask(f"{name} 的 OTP（第二道密碼）", ok="連線")
-            if not otp:
-                return
+            otp = ""
+            if self.mgr.links[name].conn.otp:  # 只有固定密碼的連線（"otp": false）不問 OTP
+                otp = self._ask(f"{name} 的 OTP（第二道密碼）", ok="連線")
+                if not otp:
+                    return
             jobs.append((name, password, otp))
         for job in jobs:
             threading.Thread(target=self.mgr.login, args=job, daemon=True).start()
@@ -270,6 +274,15 @@ def main():
         rumps.alert("duovpn 無法啟動", str(e))
         return 1
     NSApplication.sharedApplication().setActivationPolicy_(1)  # 只出現在選單列，不顯示 Dock 圖示
+
+    def on_term(signum, frame):
+        # 被 kill / 安裝腳本結束時，先中斷自己開的 VPN（openconnect 在獨立的 session，不會跟著結束），
+        # 否則它們會繼續占著 port，下次啟動會出現「port 已被占用」
+        app.mgr.shutdown()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
     app.run()
     return 0
 

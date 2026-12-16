@@ -35,6 +35,12 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual([c.socks_port for c in cfg.connections], [1080, 1081])
         self.assertTrue(cfg.connections[0].auto_routes)
 
+    def test_otp_option(self):
+        self.assertTrue(config.parse(EXAMPLE).connections[0].otp)  # 預設需要 OTP
+        self.assertFalse(config.parse(example(otp=False)).connections[0].otp)
+        with self.assertRaises(config.ConfigError):
+            config.parse(example(otp="no"))
+
     def test_duplicate_port_rejected(self):
         with self.assertRaises(config.ConfigError):
             config.parse(example(socks_port=1081))
@@ -88,7 +94,8 @@ class PacTest(unittest.TestCase):
     def test_manual_routes(self):
         text = pac.build_pac(config.parse(EXAMPLE))
         self.assertIn('dnsDomainIs(host, ".company-b.example.com")', text)
-        self.assertIn('"SOCKS5 127.0.0.1:1081; SOCKS 127.0.0.1:1081"', text)
+        self.assertIn('return "SOCKS5 127.0.0.1:1081";', text)
+        self.assertNotIn("SOCKS 127.0.0.1", text)  # 不能有 SOCKS4 備援（會在本機解析網域）
         self.assertIn("company-a: no routes yet", text)  # company-a 只靠自動路由
         self.assertTrue(text.rstrip().endswith('return "DIRECT";\n}'))
 
@@ -97,7 +104,7 @@ class PacTest(unittest.TestCase):
         text = pac.build_pac(cfg, {"company-a": routes.parse_env(VPN_ENV)})
         self.assertIn('dnsDomainIs(host, ".corp.local")', text)
         self.assertIn('isInNet(host, "172.20.5.0", "255.255.255.0")', text)
-        self.assertIn('"SOCKS5 127.0.0.1:1080; SOCKS 127.0.0.1:1080"', text)
+        self.assertIn('return "SOCKS5 127.0.0.1:1080";', text)
 
     def test_manual_rule_beats_overlapping_auto_rule(self):
         data = example(domains=[], networks=[])
