@@ -9,13 +9,14 @@ import threading
 import rumps
 from AppKit import NSApplication
 
-from . import config, keychain, manager, runner
+from . import __version__, config, keychain, manager, runner, updater
 
 DOT = {
     manager.IDLE: "○", manager.AUTH: "◐", manager.CONNECTING: "◐", manager.RECONNECTING: "◐",
     manager.CONNECTED: "●", manager.NEEDS_LOGIN: "⚠", manager.ERROR: "⚠",
 }
 BUSY = (manager.AUTH, manager.CONNECTING, manager.CONNECTED, manager.RECONNECTING)
+UPDATE_INTERVAL = 6 * 3600  # rumps 的計時器啟動時會立刻觸發：開啟時檢查一次，之後每 6 小時一次
 
 
 def notify(title: str, text: str) -> None:
@@ -39,6 +40,11 @@ class DuoApp(rumps.App):
         self.timer.start()
         self.probe_timer = rumps.Timer(self.log_status_item, 3)
         self.probe_timer.start()
+        self.update_results: "queue.Queue" = queue.Queue()  # (手動?, 最新版本或 None)
+        self.update_proc = None  # 更新中的程序
+        self.skipped_version = None  # 按過「稍後」的版本，自動檢查時不再詢問
+        self.update_timer = rumps.Timer(lambda _: self.check_updates(manual=False), UPDATE_INTERVAL)
+        self.update_timer.start()
         self.refresh(None)
 
     def _use(self, cfg: config.Config, mgr: manager.Manager):
@@ -66,6 +72,9 @@ class DuoApp(rumps.App):
             rumps.MenuItem("編輯設定…", callback=lambda _: self.edit_config()),
             rumps.MenuItem("重新載入設定", callback=lambda _: self.reload_config()),
             rumps.MenuItem("開啟紀錄資料夾", callback=lambda _: subprocess.run(["open", runner.LOG_DIR])),
+            None,
+            rumps.MenuItem(f"duovpn {__version__}"),  # 沒有 callback：灰色的版本資訊
+            rumps.MenuItem("檢查更新…", callback=lambda _: self.check_updates(manual=True)),
             None,
             rumps.MenuItem("結束 duovpn", callback=lambda _: self.quit()),
         ]
@@ -171,9 +180,71 @@ class DuoApp(rumps.App):
         except Exception as e:
             print(f"status item: 無法取得（{e}）", flush=True)
 
+    # ---- 更新 -------------------------------------------------------------
+
+    def check_updates(self, manual: bool):
+        """在背景取得 GitHub 上的版本（可能要數秒），結果交給 refresh 在主執行緒處理。"""
+        if self.update_proc is not None:
+            if manual:
+                rumps.alert("duovpn", "正在更新，請稍候")
+            return
+        threading.Thread(target=lambda: self.update_results.put((manual, updater.fetch_latest())),
+                         daemon=True).start()
+
+    def _handle_update_result(self, manual: bool, latest):
+        if latest is None:
+            if manual:
+                rumps.alert("無法檢查更新", f"連不到 GitHub，請確認網路後再試。\n{updater.REPO_URL}")
+            return
+        if not updater.is_newer(latest):
+            if manual:
+                rumps.alert("duovpn", f"已經是最新版（{__version__}）")
+            return
+        if not manual and latest == self.skipped_version:
+            return
+        self.skipped_version = latest
+        src = updater.source_dir()
+        if src is None:
+            rumps.alert("duovpn 有新版",
+                        f"目前 {__version__}，最新 {latest}。\n"
+                        "這台電腦不是用 git clone 安裝的，無法自動更新，請向維護的人索取新版。")
+            return
+        active = [s.name for s in self.mgr.snapshot() if s.status != manager.IDLE]
+        warn = f"\n會中斷目前的連線：{', '.join(active)}，更新後需要重新輸入 OTP。" if active else ""
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        if not rumps.alert("duovpn 有新版",
+                           f"目前 {__version__}，最新 {latest}。\n"
+                           f"更新約需一分鐘，完成後 duovpn 會自動重新開啟。{warn}",
+                           ok="更新", cancel="稍後"):
+            return
+        self.mgr.shutdown()
+        self.update_proc = updater.start_update(src)
+        self.title = "VPN 更新中…"
+        notify("duovpn", f"正在更新到 {latest}，完成後會自動重新開啟")
+
+    def _update_finished(self, code: int):
+        """更新成功時 install.sh 會結束這個 App；還能執行到這裡，代表更新失敗。"""
+        self.update_proc = None
+        self.skipped_version = None
+        mgr = manager.Manager(self.cfg, on_change=self.events.put)
+        try:
+            mgr.start()
+        except runner.RunError as e:
+            rumps.alert("duovpn 無法恢復", str(e))
+        self._use(self.cfg, mgr)
+        if code != 0:
+            rumps.alert("更新失敗", f"已恢復成原本的版本，可以繼續使用。\n詳細原因請看 {updater.LOG_FILE}")
+
     # ---- 畫面更新（主執行緒，每秒一次）--------------------------------------
 
     def refresh(self, _):
+        if self.update_proc is not None:
+            code = self.update_proc.poll()
+            if code is None:
+                return  # 更新中：連線已全部中斷，不更新畫面
+            self._update_finished(code)
+        while not self.update_results.empty():
+            self._handle_update_result(*self.update_results.get_nowait())
         while not self.events.empty():
             snap = self.events.get_nowait()
             text = manager.STATUS_TEXT[snap.status]
