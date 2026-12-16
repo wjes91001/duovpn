@@ -1,0 +1,28 @@
+{
+  "pac_port": 8079,
+  "proxy_command": "ocproxy",
+  "connections": [
+    {
+      "name": "company-a",
+      "server": "vpn.company-a.example.com",
+      "protocol": "pulse",
+      "user": "your.name",
+      "socks_port": 1080,
+      "domains": [],
+      "networks": [],
+      "auto_routes": true
+    },
+    {
+      "name": "company-b",
+      "server": "vpn.company-b.example.com",
+      "protocol": "pulse",
+      "user": "your.name",
+      "socks_port": 1081,
+      "domains": [
+        "company-b.example.com"
+      ],
+      "networks": [],
+      "auto_routes": true
+    }
+  ]
+}

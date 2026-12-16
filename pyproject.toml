@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "duovpn"
+version = "0.1.0"
+description = "不需要 root 的雙 VPN 連線工具（openconnect + 使用者空間 SOCKS 代理 + PAC 分流）"
+requires-python = ">=3.9"
+
+[project.optional-dependencies]
+app = ["rumps", "keyring"]
+
+[project.scripts]
+duovpn = "duovpn.cli:main"
+
+[tool.setuptools]
+packages = ["duovpn"]
+
+[tool.setuptools.package-data]
+duovpn = ["launcher.c"]

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.DS_Store
+
+# 含公司真實 VPN 伺服器與內網資訊，請用內部管道發送
+config.team.json
+
+# 內部教學文件（含公司主機與網段），不公開
+INSTALL.md
+docs/
