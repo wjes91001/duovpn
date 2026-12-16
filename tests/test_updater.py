@@ -53,46 +53,63 @@ class FetchTest(unittest.TestCase):
         self.assertIsNone(updater.fetch_latest("http://127.0.0.1:1/none", timeout=2))
 
 
-class SourceTest(unittest.TestCase):
+class UpdateTest(unittest.TestCase):
+    """用 file:// 的 zip 模擬 GitHub，實際跑一次下載、解壓縮、替換與 install.sh。"""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.record = os.path.join(self.tmp, "source")
-        self.src = os.path.join(self.tmp, "duovpn dir")  # 路徑含空白
-        os.makedirs(self.src)
+        self.dest = os.path.join(self.tmp, "home dir", "src")  # 路徑含空白
+        self.log = os.path.join(self.tmp, "logs", "update.log")
+        self.marker = os.path.join(self.tmp, "installed-from")
 
-    def write_record(self):
-        with open(self.record, "w") as f:
-            f.write(self.src + "\n")
+    def make_zip(self, with_install=True):
+        root = os.path.join(self.tmp, "build", "duovpn-main")
+        os.makedirs(root)
+        if with_install:
+            with open(os.path.join(root, "install.sh"), "w") as f:
+                f.write(f'cd "$(dirname "$0")" && pwd > {self.marker!r}\n')
+        open(os.path.join(root, "README.md"), "w").close()
+        path = os.path.join(self.tmp, "main.zip")
+        subprocess.run(["zip", "-qr", path, "duovpn-main"], cwd=os.path.dirname(root), check=True)
+        return "file://" + path
 
-    def test_missing_record(self):
-        self.assertIsNone(updater.source_dir(self.record))
+    def run_update(self, url):
+        proc = updater.start_update(url, self.dest, self.log)
+        return proc.wait(timeout=60)
 
-    def test_zip_install_is_not_updatable(self):
-        open(os.path.join(self.src, "install.sh"), "w").close()
-        self.write_record()
-        self.assertIsNone(updater.source_dir(self.record))  # 沒有 .git
+    def old_version(self):
+        os.makedirs(self.dest)
+        with open(os.path.join(self.dest, "old.txt"), "w") as f:
+            f.write("old")
 
-    def test_git_clone_is_updatable(self):
-        os.makedirs(os.path.join(self.src, ".git"))
-        open(os.path.join(self.src, "install.sh"), "w").close()
-        self.write_record()
-        self.assertEqual(updater.source_dir(self.record), self.src)
+    def test_update_replaces_source_and_runs_install(self):
+        self.old_version()
+        self.assertEqual(self.run_update(self.make_zip()), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "README.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "old.txt")))  # 舊檔案整個換掉
+        self.assertFalse(os.path.exists(self.dest + ".new"))
+        with open(self.marker) as f:
+            self.assertEqual(os.path.realpath(f.read().strip()), os.path.realpath(self.dest))
 
-    def test_update_command_quotes_path(self):
-        cmd = updater.update_command(self.src)
-        self.assertIn(f"git -C '{self.src}' pull --ff-only", cmd)
-        self.assertIn(f"bash '{self.src}'/install.sh", cmd)
+    def test_first_update_without_existing_source(self):
+        self.assertEqual(self.run_update(self.make_zip()), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "install.sh")))
 
-    def test_failed_update_is_logged(self):
-        # 不是真正的 git 專案：git pull 失敗，install.sh 不會執行，結束碼非 0
-        log = os.path.join(self.tmp, "logs", "update.log")
-        with open(os.path.join(self.src, "install.sh"), "w") as f:
-            f.write("touch ran\n")
-        proc = updater.start_update(self.src, log)
-        self.assertNotEqual(proc.wait(timeout=30), 0)
-        self.assertFalse(os.path.exists(os.path.join(self.src, "ran")))
-        with open(log, encoding="utf-8") as f:
+    def test_download_failure_keeps_old_version(self):
+        self.old_version()
+        self.assertNotEqual(self.run_update("file:///nonexistent/main.zip"), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "old.txt")))
+        with open(self.log, encoding="utf-8") as f:
             self.assertIn("開始更新", f.read())
+
+    def test_archive_without_install_keeps_old_version(self):
+        self.old_version()
+        self.assertNotEqual(self.run_update(self.make_zip(with_install=False)), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.dest, "old.txt")))
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_archive_url_points_to_repo(self):
+        self.assertEqual(updater.ARCHIVE_URL, "https://github.com/wjes91001/duovpn/archive/refs/heads/main.zip")
 
 
 if __name__ == "__main__":

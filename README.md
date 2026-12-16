@@ -23,7 +23,7 @@ Ivanti / Pulse Secure 使用 `"protocol": "pulse"`。
 
 ## 更新
 
-選單列 App 開啟時（之後每 6 小時）會檢查 GitHub 上的版本，有新版會詢問是否更新（需用 git clone 安裝）。
+選單列 App 開啟時（之後每 6 小時）會檢查 GitHub 上的版本，有新版會詢問是否更新：下載 GitHub 的 zip 到 `~/.duovpn/src` 再執行 install.sh，不需要 git。
 發布新版：調高 `duovpn/__init__.py` 的 `__version__`，commit 後 push。
 
 pipx 安裝的話：

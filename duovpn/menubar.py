@@ -203,12 +203,6 @@ class DuoApp(rumps.App):
         if not manual and latest == self.skipped_version:
             return
         self.skipped_version = latest
-        src = updater.source_dir()
-        if src is None:
-            rumps.alert("duovpn 有新版",
-                        f"目前 {__version__}，最新 {latest}。\n"
-                        "這台電腦不是用 git clone 安裝的，無法自動更新，請向維護的人索取新版。")
-            return
         active = [s.name for s in self.mgr.snapshot() if s.status != manager.IDLE]
         warn = f"\n會中斷目前的連線：{', '.join(active)}，更新後需要重新輸入 OTP。" if active else ""
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
@@ -218,7 +212,7 @@ class DuoApp(rumps.App):
                            ok="更新", cancel="稍後"):
             return
         self.mgr.shutdown()
-        self.update_proc = updater.start_update(src)
+        self.update_proc = updater.start_update()
         self.title = "VPN 更新中…"
         notify("duovpn", f"正在更新到 {latest}，完成後會自動重新開啟")
 

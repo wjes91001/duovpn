@@ -86,7 +86,7 @@ else
     echo "    已建立 ${DUO}/config.json（之後要填入自己的 VPN 帳號）"
 fi
 chmod 600 "${DUO}/config.json"
-echo "${HERE}" > "${DUO}/source"  # duovpn 自動更新時要知道專案資料夾在哪裡
+rm -f "${DUO}/source"  # 舊版自動更新用的紀錄，已不需要
 rm -rf "${DUO}/chrome-extension"
 cp -R "${HERE}/chrome-extension" "${DUO}/chrome-extension"
 echo "    擴充功能：${DUO}/chrome-extension"

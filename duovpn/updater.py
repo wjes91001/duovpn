@@ -1,7 +1,7 @@
-"""檢查 GitHub 上有沒有新版，並用 git pull + install.sh 更新。
+"""檢查 GitHub 上有沒有新版，並下載 GitHub 的 zip 重新執行 install.sh 來更新。
 
-只有用 git clone 安裝的人能自動更新：install.sh 會把專案資料夾的位置記在 ~/.duovpn/source，
-這裡看那個資料夾是不是 git 專案。用 zip 安裝的人只會收到「有新版」的通知。
+不靠 git：不論當初是 git clone 還是 zip 安裝，都用同一種方式更新，程式放在 ~/.duovpn/src。
+設定檔 ~/.duovpn/config.json 由 install.sh 保留，不會被覆蓋。
 """
 
 import os
@@ -16,7 +16,8 @@ from . import __version__
 REPO = "wjes91001/duovpn"
 VERSION_URL = f"https://raw.githubusercontent.com/{REPO}/main/duovpn/__init__.py"
 REPO_URL = f"https://github.com/{REPO}"
-SOURCE_FILE = os.path.expanduser("~/.duovpn/source")
+ARCHIVE_URL = f"https://github.com/{REPO}/archive/refs/heads/main.zip"
+SOURCE_DIR = os.path.expanduser("~/.duovpn/src")
 LOG_FILE = os.path.expanduser("~/.duovpn/logs/update.log")
 CHECK_TIMEOUT = 10
 
@@ -54,31 +55,36 @@ def fetch_latest(url: str = VERSION_URL, timeout: float = CHECK_TIMEOUT) -> Opti
         return None
 
 
-def source_dir(path: str = SOURCE_FILE) -> Optional[str]:
-    """可以自動更新的專案資料夾（git clone 下來、含 install.sh）；不行就回傳 None。"""
-    try:
-        with open(path, encoding="utf-8") as f:
-            src = f.read().strip()
-    except OSError:
-        return None
-    if src and os.path.isdir(os.path.join(src, ".git")) and os.path.isfile(os.path.join(src, "install.sh")):
-        return src
-    return None
+def update_command(url: str = ARCHIVE_URL, dest: str = SOURCE_DIR) -> str:
+    """下載 GitHub 的 zip、解壓縮到 dest（整個換掉），再執行裡面的 install.sh。
+
+    先解壓縮到暫存資料夾並確認內容完整，才換掉舊的 dest，下載中斷時舊版不受影響。
+    """
+    d, u = shlex.quote(dest), shlex.quote(url)
+    return f"""set -euo pipefail
+echo "==== $(date) 開始更新 ===="
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+curl -fsSL --max-time 300 {u} -o "$tmp/src.zip"
+unzip -q "$tmp/src.zip" -d "$tmp/x"
+new="$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name install.sh -print -quit)"
+[ -n "$new" ] || {{ echo "下載的檔案裡找不到 install.sh" >&2; exit 1; }}
+mkdir -p "$(dirname {d})"
+rm -rf {d}.new
+mv "$(dirname "$new")" {d}.new
+rm -rf {d}
+mv {d}.new {d}
+bash {d}/install.sh
+"""
 
 
-def update_command(src: str) -> str:
-    q = shlex.quote(src)
-    return (f"echo \"==== $(date) 開始更新 ====\"; "
-            f"git -C {q} pull --ff-only && bash {q}/install.sh")
-
-
-def start_update(src: str, log_path: str = LOG_FILE) -> subprocess.Popen:
+def start_update(url: str = ARCHIVE_URL, dest: str = SOURCE_DIR,
+                 log_path: str = LOG_FILE) -> subprocess.Popen:
     """在獨立的程序裡更新：install.sh 會結束目前的 App 再重新開啟，所以不能跟著 App 一起被結束。"""
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     log = open(log_path, "a", encoding="utf-8")
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        return subprocess.Popen(["/bin/bash", "-c", update_command(src)], stdin=subprocess.DEVNULL,
-                                stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        return subprocess.Popen(["/bin/bash", "-c", update_command(url, dest)], stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     finally:
         log.close()
