@@ -14,7 +14,7 @@
 
 ```bash
 brew install openconnect ocproxy      # Homebrew 本身需要管理員安裝
-pipx install git+https://github.com/<你的帳號>/duovpn.git
+pipx install git+https://github.com/wjes91001/duovpn.git
 mkdir -p ~/.duovpn && cp config.example.json ~/.duovpn/config.json
 ```
 
@@ -26,7 +26,7 @@ Ivanti / Pulse Secure 使用 `"protocol": "pulse"`。
 ```bash
 pipx upgrade duovpn
 # 若沒有抓到新版，強制重新安裝：
-pipx install --force git+https://github.com/<你的帳號>/duovpn.git
+pipx install --force git+https://github.com/wjes91001/duovpn.git
 ```
 
 ## 使用

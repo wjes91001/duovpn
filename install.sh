@@ -1,6 +1,6 @@
 #!/bin/bash
 # duovpn 一鍵安裝（不需要管理員權限）。在終端機執行：
-#   git clone https://github.com/<你的帳號>/duovpn.git ~/duovpn
+#   git clone https://github.com/wjes91001/duovpn.git ~/duovpn
 #   bash ~/duovpn/install.sh [團隊設定檔路徑]
 #
 # 團隊設定檔（config.team.json）不放在 GitHub 上，由維護的人另外提供；
